@@ -141,7 +141,7 @@ CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
 LRCLIB = "https://lrclib.net/api"
-USER_AGENT = "SpotifyMiniPlayer/1.8 (https://github.com/kaanrrn/Spotify-Mini-Player)"
+USER_AGENT = "SpotifyMiniPlayer/1.9 (https://github.com/kaanrrn/Spotify-Mini-Player)"
 
 
 # ----------------------------------------------------------------------------
@@ -261,6 +261,43 @@ def dominant_color(data, bg):
     v = clamp(v, 0.75, 1.0) if luminance(bg) < 0.5 else clamp(v, 0.35, 0.65)
     r, g, b = colorsys.hsv_to_rgb(h, s, v)
     return "#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255))
+
+
+def hsv_hex(h, s, v):
+    r, g, b = colorsys.hsv_to_rgb(h, clamp(s), clamp(v))
+    return "#%02x%02x%02x" % (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+
+
+COVER_MODES = ("off", "accent", "full")
+
+
+def cover_palette(data, base, mode):
+    """Colors for the player taken from the album cover (None for gray covers).
+
+    "accent": only the accent color follows the cover.
+    "full":   background, border, texts and accent all follow it. Dark themes get a dark
+              tint of the cover's hue, light themes a light tint.
+    """
+    accent = dominant_color(data, base["bg"])
+    if accent is None:
+        return None
+    pal = dict(base)
+    pal["accent"] = accent
+    if mode != "full":
+        return pal
+    r, g, b = hex_rgb(accent)
+    h, s, _ = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+    if luminance(base["bg"]) < 0.5:
+        pal["bg"] = hsv_hex(h, clamp(s * 0.6, 0.25, 0.55), 0.17)
+        pal["border"] = hsv_hex(h, clamp(s * 0.5, 0.20, 0.50), 0.32)
+        pal["title"] = hsv_hex(h, 0.05, 1.0)
+        pal["text2"] = hsv_hex(h, 0.22, 0.78)
+    else:
+        pal["bg"] = hsv_hex(h, 0.09, 0.96)
+        pal["border"] = hsv_hex(h, 0.16, 0.82)
+        pal["title"] = hsv_hex(h, 0.45, 0.14)
+        pal["text2"] = hsv_hex(h, 0.35, 0.38)
+    return pal
 
 
 def resource_path(rel):
@@ -909,15 +946,23 @@ class SettingsWindow:
                            selectcolor=self.FIELD, activebackground=self.BG,
                            activeforeground=self.FG, anchor="w", width=30)\
                 .pack(side="left")
-            sw = tk.Label(row, width=4, bg=p.theme[k], relief="solid", bd=1)
+            sw = tk.Label(row, width=4, bg=p.base_theme[k], relief="solid", bd=1)
             sw.pack(side="right")
             self.swatches[k] = sw
 
-        tk.Checkbutton(tab, text="Auto accent color from the album cover",
-                       variable=p.auto_var, command=p.on_auto_accent_toggle,
-                       bg=self.BG, fg=self.FG, selectcolor=self.FIELD,
-                       activebackground=self.BG, activeforeground=self.FG, anchor="w")\
-            .pack(fill="x", padx=14, pady=(4, 0))
+        tk.Label(tab, text="Cover colors", bg=self.BG, fg=self.FG, font=head)\
+            .pack(anchor="w", padx=14, pady=(10, 0))
+        for value, label in (("full", "Whole player follows the album cover"),
+                             ("accent", "Only the accent (bar, equalizer)"),
+                             ("off", "Off: always use the colors above")):
+            tk.Radiobutton(tab, text=label, variable=p.cover_mode_var, value=value,
+                           command=p.on_cover_mode_change, bg=self.BG, fg=self.FG,
+                           selectcolor=self.FIELD, activebackground=self.BG,
+                           activeforeground=self.FG, anchor="w")\
+                .pack(fill="x", padx=14)
+        tk.Label(tab, text="The colors above are used when this is Off, or when a cover has no clear color.",
+                 bg=self.BG, fg="#8a8a8a", font=("Segoe UI", 8), anchor="w", wraplength=380, justify="left")\
+            .pack(fill="x", padx=16)
 
         ed = tk.Frame(tab, bg=self.BG)
         ed.pack(fill="x", padx=14, pady=(10, 2))
@@ -1035,7 +1080,7 @@ class SettingsWindow:
 
     # -- Color editor ---------------------------------------------------------------
     def current(self):
-        return self.player.theme[self.key.get()]
+        return self.player.base_theme[self.key.get()]
 
     def load_editor(self):
         c = self.current()
@@ -1050,7 +1095,7 @@ class SettingsWindow:
 
     def refresh_swatches(self):
         for k, sw in self.swatches.items():
-            sw.config(bg=self.player.theme[k])
+            sw.config(bg=self.player.base_theme[k])
 
     def commit(self, c):
         self.preview.config(bg=c)
@@ -1127,7 +1172,7 @@ class SettingsWindow:
         p.set_scale(1.0)
         p.set_opacity(OPACITY_DEFAULT)
         p.set_font(FONT_FAMILY)
-        p.auto_var.set(True)
+        p.cover_mode_var.set("full")
         p.lyrics_var.set(True)
         p.compact_var.set(False)
         p.words_var.set(True)
@@ -1136,7 +1181,7 @@ class SettingsWindow:
         p.on_taskbar_toggle()
         p.tray_var.set(True)          # (start with Windows is a system change: "Reset all" leaves it alone)
         p.on_tray_toggle()
-        p.on_auto_accent_toggle()
+        p.on_cover_mode_change()
         p.apply_modes()
         self.sync_window_controls()
 
@@ -1158,13 +1203,14 @@ class MiniPlayer:
         self.lyrics_store = LyricsStore()
 
         cfg = load_config()
-        self.theme = dict(DEFAULT_THEME)
+        self.base_theme = dict(DEFAULT_THEME)     # the colors you picked (saved)
         saved = cfg.get("theme")
         if isinstance(saved, dict):
-            for k in self.theme:
+            for k in self.base_theme:
                 c = normalize_hex(str(saved.get(k, "")))
                 if c:
-                    self.theme[k] = c
+                    self.base_theme[k] = c
+        self.theme = dict(self.base_theme)        # the colors actually drawn (may follow the cover)
         try:
             sc = round(float(cfg.get("scale", 1.0)) / SCALE_STEP) * SCALE_STEP
             self.scale = round(clamp(sc, SCALE_MIN, SCALE_MAX), 2)
@@ -1191,11 +1237,14 @@ class MiniPlayer:
         self.startup_var = tk.BooleanVar(value=startup_registered() is not None)
         self.lyrics_var = tk.BooleanVar(value=bool(cfg.get("lyrics", True)))
         self.compact_var = tk.BooleanVar(value=bool(cfg.get("compact", False)))
-        self.auto_var = tk.BooleanVar(value=bool(cfg.get("auto_accent", True)))
+        mode = cfg.get("cover_theme")
+        if mode not in COVER_MODES:   # older config: "auto_accent": false meant off, otherwise follow the cover
+            mode = "off" if cfg.get("auto_accent") is False else "full"
+        self.cover_mode_var = tk.StringVar(value=mode)
         self.words_var = tk.BooleanVar(value=bool(cfg.get("lyrics_words", True)))
         self.lyrics_on = bool(self.lyrics_var.get())
         self.compact = bool(self.compact_var.get())
-        self.auto_accent = bool(self.auto_var.get())
+        self.cover_mode = self.cover_mode_var.get()
         self.words_on = bool(self.words_var.get())
         self.taskbar_on = bool(self.taskbar_var.get())
         self.tray_on = bool(self.tray_var.get())
@@ -1291,9 +1340,8 @@ class MiniPlayer:
         self.dragged = False
         self.save_job = None
         self.relayout_job = None
-        # accent color (animated; can follow the album cover)
-        self.accent_cur = self.theme["accent"]
-        self.accent_target = self.theme["accent"]
+        # palette the colors are easing toward (follows the album cover when enabled)
+        self.palette_target = dict(self.theme)
         # seeking
         self.seeking = False
         self.seek_pos = 0.0
@@ -1387,9 +1435,9 @@ class MiniPlayer:
     def on_compact_toggle(self):
         self.apply_modes()
 
-    def on_auto_accent_toggle(self):
-        self.auto_accent = bool(self.auto_var.get())
-        self.refresh_accent_target(snap=False)
+    def on_cover_mode_change(self):
+        self.cover_mode = self.cover_mode_var.get()
+        self.refresh_palette_target(snap=False)
         self.schedule_save()
 
     def set_opacity(self, value):
@@ -1599,8 +1647,33 @@ class MiniPlayer:
         if item is not None:
             self.cv.itemconfig(item, **kw)
 
+    @property
+    def accent_cur(self):
+        return self.theme["accent"]
+
     def apply_theme(self):
-        """Applies theme colors to static items (animated items read the theme each frame)."""
+        """Full refresh (after a rebuild or a theme edit): recompute the palette and jump to it."""
+        self.slot_cache = [None] * len(self.lyr_slots)
+        self.word_slot_cache = [None] * len(self.lyr_words)
+        self.lyr_msg_cache = None
+        self.texts_settled = False
+        self.icon_dirty = True
+        self.refresh_palette_target(snap=True)
+
+    # -- Palette (your colors, or colors taken from the album cover) --------------------
+    def refresh_palette_target(self, snap):
+        target = dict(self.base_theme)
+        if self.cover_mode != "off" and isinstance(self.cover_src, (bytes, bytearray)):
+            pal = cover_palette(self.cover_src, self.base_theme, self.cover_mode)
+            if pal:
+                target = pal
+        self.palette_target = target
+        if snap:
+            self.theme = dict(target)
+            self.apply_static_colors()
+
+    def apply_static_colors(self):
+        """Colors the items that are not recolored every frame (the rest read self.theme)."""
         t = self.theme
         bg = t["bg"]
         self.cfg(self.bg_item, fill=bg, outline=t["border"])
@@ -1613,47 +1686,33 @@ class MiniPlayer:
         self.cfg(self.logo_note, fill=t["text2"])
         self.cfg(self.gear_hole, fill=bg)
         self.cfg(self.lyr_div, fill=mix(bg, t["text2"], 0.18))
-        self.slot_cache = [None] * len(self.lyr_slots)
-        self.word_slot_cache = [None] * len(self.lyr_words)
-        self.lyr_msg_cache = None
+        self.cfg(self.bar_fg, fill=t["accent"])
+        self.cfg(self.knob, fill=t["accent"])
+        for bar in self.eq:
+            self.cfg(bar, fill=t["accent"])
+
+    def update_palette(self):
+        """Eases the drawn colors toward the target palette (smooth change on every new song)."""
+        if self.theme == self.palette_target:
+            return
+        new = {}
+        for key, cur in self.theme.items():
+            tgt = self.palette_target[key]
+            out = []
+            for x, y in zip(hex_rgb(cur), hex_rgb(tgt)):
+                d = y - x
+                if d:
+                    step = d * 0.15
+                    if abs(step) < 1:
+                        step = 1 if d > 0 else -1   # always make progress, never stall
+                    x = int(round(x + step))
+                    x = min(x, y) if d > 0 else max(x, y)
+                out.append(x)
+            new[key] = "#%02x%02x%02x" % tuple(out)
+        self.theme = new
+        self.apply_static_colors()
         self.texts_settled = False
         self.icon_dirty = True
-        self.refresh_accent_target(snap=True)
-
-    # -- Accent color -------------------------------------------------------------
-    def refresh_accent_target(self, snap):
-        target = self.theme["accent"]
-        if self.auto_accent and isinstance(self.cover_src, (bytes, bytearray)):
-            c = dominant_color(self.cover_src, self.theme["bg"])
-            if c:
-                target = c
-        self.accent_target = target.lower()
-        if snap:
-            self.accent_cur = self.accent_target
-            self.apply_accent_items()
-
-    def apply_accent_items(self):
-        c = self.accent_cur
-        self.cfg(self.bar_fg, fill=c)
-        self.cfg(self.knob, fill=c)
-        for bar in self.eq:
-            self.cfg(bar, fill=c)
-
-    def update_accent(self):
-        if self.accent_cur == self.accent_target:
-            return
-        out = []
-        for x, y in zip(hex_rgb(self.accent_cur), hex_rgb(self.accent_target)):
-            d = y - x
-            if d:
-                step = d * 0.15
-                if abs(step) < 1:
-                    step = 1 if d > 0 else -1   # always make progress, never stall
-                x = int(round(x + step))
-                x = min(x, y) if d > 0 else max(x, y)
-            out.append(x)
-        self.accent_cur = "#%02x%02x%02x" % tuple(out)
-        self.apply_accent_items()
 
     # -- Events -------------------------------------------------------------------
     def bind_events(self):
@@ -1976,15 +2035,15 @@ class MiniPlayer:
 
     # -- Theme / settings persistence ------------------------------------------
     def set_theme_color(self, key, color):
-        self.theme[key] = color
+        self.base_theme[key] = color
         self.apply_theme()
         self.schedule_save()
 
     def set_theme(self, theme):
-        for k in self.theme:
+        for k in self.base_theme:
             c = normalize_hex(theme.get(k, ""))
             if c:
-                self.theme[k] = c
+                self.base_theme[k] = c
         self.apply_theme()
         self.schedule_save()
 
@@ -1995,9 +2054,9 @@ class MiniPlayer:
 
     def save_config(self):
         self.save_job = None
-        write_config({"theme": self.theme, "scale": self.scale, "opacity": self.opacity,
+        write_config({"theme": self.base_theme, "scale": self.scale, "opacity": self.opacity,
                       "font": self.font_family, "lyrics": self.lyrics_on, "lyrics_words": self.words_on,
-                      "compact": self.compact, "auto_accent": self.auto_accent,
+                      "compact": self.compact, "cover_theme": self.cover_mode,
                       "x": self.pos_x, "y": self.pos_y,
                       "topmost": bool(self.topmost_var.get()), "taskbar": self.taskbar_on,
                       "tray": self.tray_on})
@@ -2010,7 +2069,7 @@ class MiniPlayer:
             self.intro(now)
             self.process_tray()
             self.sync_track(st, now)
-            self.update_accent()
+            self.update_palette()
             self.nudge *= 0.84
             if abs(self.nudge) < 0.2:
                 self.nudge = 0.0
@@ -2083,7 +2142,7 @@ class MiniPlayer:
         cover = st["cover"] if available else None
         if cover is not self.cover_src:
             self.set_cover(cover, now)
-            self.refresh_accent_target(snap=False)
+            self.refresh_palette_target(snap=False)
 
     def set_cover(self, data, now):
         self.cover_src = data

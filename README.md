@@ -20,7 +20,7 @@ No Spotify API, Premium account or Client ID is required. The app connects to Wi
 - Click and hold on the progress bar and drag to any minute and second to seek
 - Synced lyrics under the progress bar: they scroll line by line, the current line is highlighted and animated (powered by [LRCLIB](https://lrclib.net))
 - Word-by-word lyric highlight: the current line lights up one word at a time (each word fades from gray to white as it is sung); can be switched off in the settings
-- Auto accent color from the album cover: the progress bar, equalizer and ripple effect smoothly change to the cover's color for every song
+- Cover colors: the whole player (background, border, text, progress bar, equalizer) smoothly takes on the colors of the current album cover for every song. Choose "Whole player", "Only the accent" or "Off" in the settings (Theme tab); your own colors are used when it is off or a cover has no clear color
 - Volume: a slider appears at the top when you hover; drag it or use the mouse wheel
 - Compact mode: double-click an empty spot to shrink the player to a small strip with just the cover, the title and a thin progress line
 - Animations: slide-in on launch, cover and text slide in when the song changes, animated equalizer bars while playing, smoothly moving progress bar
